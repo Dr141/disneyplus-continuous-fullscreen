@@ -15,7 +15,9 @@
     enableKeyF: true,
     enableDblClick: true,
     hideCursorOnIdle: true,
-    autoSkipIntro: true
+    autoSkipIntro: true,
+    audioBoostEnabled: true,
+    audioBoostGain: 200
   };
 
   // Carrega configurações do chrome.storage
@@ -24,6 +26,7 @@
       if (items) {
         settings = Object.assign(settings, items);
         notifyInjectScript();
+        applyAudioBoostToAllVideos();
       }
     });
   }
@@ -48,6 +51,9 @@
       if (!settings.hideCursorOnIdle) {
         showCursor();
         clearTimeout(idleTimer);
+      }
+      if ('audioBoostEnabled' in changes || 'audioBoostGain' in changes) {
+        applyAudioBoostToAllVideos();
       }
       notifyInjectScript();
     }
@@ -121,6 +127,9 @@
     if (video && video !== lastVideoElement) {
       lastVideoElement = video;
       console.log('[Disney+ Continuous Fullscreen] Novo elemento de vídeo detectado (início do próximo episódio).');
+
+      video.addEventListener('play', resumeAudioContext);
+      applyAudioBoost(video);
 
       // Se a página já está em tela cheia, garante que o estilo e autoplay funcionem
       if (document.fullscreenElement) {
@@ -270,5 +279,94 @@
       checkAndSkipIntro();
     }
   }, 600);
+
+  // 6. Amplificador de Áudio via Web Audio API
+  let audioCtx = null;
+  const videoAudioNodes = new WeakMap();
+
+  function resumeAudioContext() {
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function applyAudioBoostToAllVideos() {
+    const videos = document.querySelectorAll('video');
+    videos.forEach((video) => applyAudioBoost(video));
+  }
+
+  function applyAudioBoost(video) {
+    if (!video) return;
+
+    const gainPercent = Number(settings.audioBoostGain) || 100;
+    const targetGain = settings.audioBoostEnabled ? Math.max(1, gainPercent / 100) : 1;
+
+    if (!videoAudioNodes.has(video)) {
+      if (targetGain <= 1) return;
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+
+        if (!audioCtx) {
+          audioCtx = new AudioCtx();
+        }
+
+        const source = audioCtx.createMediaElementSource(video);
+        const gainNode = audioCtx.createGain();
+        const compressor = audioCtx.createDynamicsCompressor();
+
+        // Limitador apenas próximo ao teto (0 dB) para evitar clipping sem comprimir diálogos
+        compressor.threshold.value = -2;
+        compressor.knee.value = 6;
+        compressor.ratio.value = 12;
+        compressor.attack.value = 0.001;
+        compressor.release.value = 0.1;
+
+        source.connect(gainNode);
+        gainNode.connect(compressor);
+        compressor.connect(audioCtx.destination);
+
+        videoAudioNodes.set(video, { source, gainNode, compressor });
+        console.log('[Disney+ Continuous Fullscreen] Amplificador de áudio conectado ao vídeo. Ganho:', targetGain);
+      } catch (err) {
+        console.warn('[Disney+ Continuous Fullscreen] Não foi possível inicializar o amplificador de áudio:', err);
+        return;
+      }
+    }
+
+    const nodes = videoAudioNodes.get(video);
+    if (nodes && audioCtx) {
+      nodes.gainNode.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 0.02);
+      resumeAudioContext();
+    }
+  }
+
+  // Captura eventos de play/playing em fase de captura para qualquer <video> na página
+  document.addEventListener('play', (event) => {
+    if (event.target && event.target.tagName === 'VIDEO') {
+      resumeAudioContext();
+      applyAudioBoost(event.target);
+    }
+  }, true);
+
+  document.addEventListener('playing', (event) => {
+    if (event.target && event.target.tagName === 'VIDEO') {
+      resumeAudioContext();
+      applyAudioBoost(event.target);
+    }
+  }, true);
+
+  // Atualização instantânea vinda do popup sem depender da cota do storage.sync
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message && message.type === 'DPLUS_SET_AUDIO_BOOST') {
+      settings.audioBoostEnabled = Boolean(message.enabled);
+      settings.audioBoostGain = Number(message.gain) || 100;
+      applyAudioBoostToAllVideos();
+    }
+  });
+
+  window.addEventListener('click', resumeAudioContext, { passive: true });
+  window.addEventListener('keydown', resumeAudioContext, { passive: true });
 
 })();

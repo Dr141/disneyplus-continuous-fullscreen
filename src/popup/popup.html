@@ -71,6 +71,23 @@
         <span class="slider"></span>
       </label>
     </div>
+
+    <div class="option-card">
+      <div class="option-row-header">
+        <div class="option-info">
+          <label for="audioBoostEnabled">Amplificador de Áudio</label>
+          <span class="desc">Aumenta o volume do vídeo além de 100%</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="audioBoostEnabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="range-control" id="audioBoostControl">
+        <input type="range" id="audioBoostGain" min="100" max="400" step="10" value="200">
+        <span class="range-value" id="audioBoostValue">200%</span>
+      </div>
+    </div>
   </div>
 
   <div class="footer">

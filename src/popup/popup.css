@@ -133,6 +133,71 @@ input:checked + .slider:before {
   transform: translateX(16px);
 }
 
+/* Audio Boost Card & Range Slider */
+.option-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  transition: background 0.2s;
+}
+
+.option-card:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.option-row-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.range-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transition: opacity 0.2s;
+}
+
+.range-control.disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.range-control input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  height: 5px;
+  border-radius: 5px;
+  background: #272c3d;
+  outline: none;
+  cursor: pointer;
+}
+
+.range-control input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #0072d2, #00d2ff);
+  box-shadow: 0 0 6px rgba(0, 210, 255, 0.5);
+  cursor: pointer;
+}
+
+.range-value {
+  font-size: 12px;
+  font-weight: 600;
+  color: #00d2ff;
+  min-width: 38px;
+  text-align: right;
+}
+
 /* Footer */
 .footer {
   margin-top: 16px;
