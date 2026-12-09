@@ -8,10 +8,22 @@
 (function () {
   'use strict';
 
+  // Validação estrita de domínio: garante execução exclusiva no Disney+
+  function isDisneyPlusDomain() {
+    const hostname = window.location.hostname.toLowerCase();
+    return hostname === 'disneyplus.com' || hostname.endsWith('.disneyplus.com');
+  }
+
+  // Aborta imediatamente se não estiver no domínio oficial do Disney+
+  if (!isDisneyPlusDomain()) {
+    return;
+  }
+
   console.log('[Disney+ Continuous Fullscreen] Script injetado no contexto MAIN inicializado.');
 
   // Configuração padrão
   let settings = {
+    extensionEnabled: true,
     continuousFullscreen: true
   };
 
@@ -40,15 +52,19 @@
 
   let allowExplicitExit = false;
 
-  // Função auxiliar para checar se estamos em rota de vídeo
+  // Função auxiliar para checar se estamos em rota de vídeo do Disney+
   function isPlaybackRoute() {
+    if (!isDisneyPlusDomain() || !settings.extensionEnabled) return false;
     const path = window.location.pathname;
-    return path.includes('/play/') || path.includes('/video/') || !!document.querySelector('video');
+    const isPlayerPath = path.includes('/play/') || path.includes('/video/');
+    const hasPlayerElement = !!document.querySelector('.btm-media-client, [data-testid="video-player"], [data-testid="playback-container"], .web-player');
+    const hasVideo = !!document.querySelector('video');
+    return isPlayerPath || (hasPlayerElement && hasVideo);
   }
 
   // 1. Intercepta chamadas de requestFullscreen
   Element.prototype.requestFullscreen = function (...args) {
-    if (!settings.continuousFullscreen) {
+    if (!isDisneyPlusDomain() || !settings.extensionEnabled || !settings.continuousFullscreen) {
       return originalRequestFullscreen.apply(this, args);
     }
 
@@ -71,7 +87,7 @@
 
   // 2. Intercepta chamadas de exitFullscreen
   Document.prototype.exitFullscreen = function (...args) {
-    if (!settings.continuousFullscreen) {
+    if (!isDisneyPlusDomain() || !settings.extensionEnabled || !settings.continuousFullscreen) {
       return originalExitFullscreen.apply(this, args);
     }
 
@@ -89,6 +105,7 @@
 
   // 3. Monitora intenções explícitas de saída por clique em botões de fechar/voltar
   document.addEventListener('click', (event) => {
+    if (!settings.extensionEnabled) return;
     const target = event.target;
     if (!target) return;
 
@@ -112,6 +129,7 @@
 
   // Monitora tecla ESC para garantir liberação imediata
   window.addEventListener('keydown', (event) => {
+    if (!settings.extensionEnabled) return;
     if (event.key === 'Escape') {
       allowExplicitExit = true;
       setTimeout(() => {
