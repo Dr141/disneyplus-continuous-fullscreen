@@ -50,7 +50,8 @@ No Disney+, quando um episódio acaba:
 * **Tecla F:** Alterna rapidamente entre tela cheia e modo janela.
 * **Duplo Clique:** Dois cliques rápidos sobre a área do vídeo alternam tela cheia.
 * **Ocultar Cursor após 3s:** A seta do mouse desaparece automaticamente após 3 segundos de inatividade durante a reprodução, reaparecendo instantaneamente ao menor movimento.
-* **Pular Abertura e Introdução:** Detecta e clica automaticamente nos botões "Pular Abertura", "Pular Introdução" e "Pular Resumo" assim que surgem na tela.
+* **Pular Abertura e Introdução:** Detecta e clica automaticamente nos botões "Pular Abertura", "Pular Introdução" e "Pular Resumo" (inclusive dentro de Shadow DOM) assim que surgem na tela.
+* **Pular para o Próximo Vídeo:** Avança imediatamente para o próximo episódio assim que o card de contagem regressiva ("A Seguir") aparece na tela.
 * **Tecla ESC:** Encerra a tela cheia imediatamente.
 * **Popup de Configurações:** Clique no ícone da extensão ao lado da barra de endereços para ativar ou desativar qualquer um dos recursos.
 

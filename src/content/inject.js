@@ -56,10 +56,15 @@
   function isPlaybackRoute() {
     if (!isDisneyPlusDomain() || !settings.extensionEnabled) return false;
     const path = window.location.pathname;
-    const isPlayerPath = path.includes('/play/') || path.includes('/video/');
-    const hasPlayerElement = !!document.querySelector('.btm-media-client, [data-testid="video-player"], [data-testid="playback-container"], .web-player');
-    const hasVideo = !!document.querySelector('video');
-    return isPlayerPath || (hasPlayerElement && hasVideo);
+    const isPlayerPath =
+      path.includes('/play/') ||
+      path.includes('/video/') ||
+      path.includes('/watch/') ||
+      path.includes('/playback/');
+    const hasDedicatedPlayer = !!document.querySelector(
+      'disney-web-player, .btm-media-client, [data-testid="video-player"], [data-testid="playback-container"], [data-testid="disney-web-player-container"], .web-player'
+    );
+    return isPlayerPath || hasDedicatedPlayer;
   }
 
   // 1. Intercepta chamadas de requestFullscreen
@@ -69,8 +74,12 @@
     }
 
     // Se a chamada for feita em um container do Disney+ ou no elemento de vídeo
-    const isVideoRelated = 
-      this.tagName === 'VIDEO' || 
+    const tag = (this.tagName || '').toUpperCase();
+    const isVideoRelated =
+      tag === 'VIDEO' ||
+      tag === 'DISNEY-WEB-PLAYER' ||
+      this.id === 'dplus-app-element' ||
+      this.id === 'hudson-wrapper' ||
       this.querySelector('video') !== null ||
       this.classList.contains('btm-media-client') ||
       this.getAttribute('data-testid')?.includes('player') ||
@@ -103,21 +112,29 @@
     return originalExitFullscreen.apply(this, args);
   };
 
-  // 3. Monitora intenções explícitas de saída por clique em botões de fechar/voltar
-  document.addEventListener('click', (event) => {
-    if (!settings.extensionEnabled) return;
-    const target = event.target;
-    if (!target) return;
+  const EXIT_BUTTON_SELECTOR = [
+    '[data-testid="exit-fullscreen-button"]',
+    '[data-testid="fullscreen-button"]',
+    'toggle-fullscreen-button',
+    '[aria-label*="tela cheia" i]',
+    '[aria-label*="fullscreen" i]',
+    '[data-testid="player-back-button"]',
+    'back-button',
+    '[aria-label*="voltar" i]',
+    '[aria-label*="back" i]'
+  ].join(', ');
 
-    // Se o usuário clicar explicitamente no botão de sair de tela cheia ou voltar do player
-    const isExitButton = 
-      target.closest('[data-testid="exit-fullscreen-button"]') ||
-      target.closest('[aria-label*="tela cheia" i]') ||
-      target.closest('[aria-label*="fullscreen" i]') ||
-      target.closest('[data-testid="player-back-button"]') ||
-      target.closest('[aria-label*="voltar" i]') ||
-      target.closest('[aria-label*="back" i]') ||
-      target.closest('button[data-testid*="close" i]');
+  // 3. Monitora intenções explícitas de saída por clique real em botões de sair/voltar (incluindo Shadow DOM)
+  document.addEventListener('click', (event) => {
+    if (!settings.extensionEnabled || !event.isTrusted) return;
+
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+    const isExitButton = path.some((node) => {
+      if (!node || node.nodeType !== 1 || typeof node.matches !== 'function') return false;
+      // Ignora o botão "Fechar" do card de próximo episódio para não derrubar a tela cheia
+      if (node.classList?.contains('end-card-header__close-container')) return false;
+      return node.matches(EXIT_BUTTON_SELECTOR);
+    });
 
     if (isExitButton) {
       allowExplicitExit = true;

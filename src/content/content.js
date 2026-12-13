@@ -28,6 +28,7 @@
     enableDblClick: true,
     hideCursorOnIdle: true,
     autoSkipIntro: true,
+    autoNextEpisode: true,
     audioBoostEnabled: true,
     audioBoostGain: 200
   };
@@ -86,14 +87,178 @@
 
   loadSettings();
 
+  // Utilitários para atravessar Shadow DOM (usado pelo disney-web-player)
+  function getAllRoots(startRoot = document) {
+    if (!startRoot) return [];
+    const roots = [startRoot];
+    const queue = [startRoot];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (current.shadowRoot && !roots.includes(current.shadowRoot)) {
+        roots.push(current.shadowRoot);
+        queue.push(current.shadowRoot);
+      }
+      if (!current.querySelectorAll) continue;
+      const walker = document.createTreeWalker(current, NodeFilter.SHOW_ELEMENT);
+      let node = walker.nextNode();
+      while (node) {
+        if (node.shadowRoot && !roots.includes(node.shadowRoot)) {
+          roots.push(node.shadowRoot);
+          queue.push(node.shadowRoot);
+        }
+        node = walker.nextNode();
+      }
+    }
+    return roots;
+  }
+
+  function queryAcrossRoots(selector, roots) {
+    const searchRoots = roots || getAllRoots(document);
+    const results = [];
+    const seen = new Set();
+
+    for (const root of searchRoots) {
+      if (root && root.nodeType === 1 && typeof root.matches === 'function') {
+        try {
+          if (root.matches(selector) && !seen.has(root)) {
+            seen.add(root);
+            results.push(root);
+          }
+        } catch (_) {}
+      }
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      try {
+        const matches = root.querySelectorAll(selector);
+        for (const el of matches) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            results.push(el);
+          }
+        }
+      } catch (_) {}
+    }
+    return results;
+  }
+
+  function getParentAcrossShadow(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+    if (root && typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot && root.host) {
+      return root.host;
+    }
+    return root && root.host ? root.host : null;
+  }
+
+  function closestAcrossShadow(node, selector) {
+    let cur = node;
+    const seen = new Set();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      if (cur.nodeType === 1 && typeof cur.matches === 'function') {
+        try {
+          if (cur.matches(selector)) return cur;
+        } catch (_) {}
+      }
+      cur = getParentAcrossShadow(cur);
+    }
+    return null;
+  }
+
+  function normalizeText(str) {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function isElementVisible(el, checkOpacity = false) {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+
+    let cur = el;
+    const seen = new Set();
+    while (cur && cur !== document.documentElement && !seen.has(cur)) {
+      seen.add(cur);
+      if (cur.nodeType === 1) {
+        if (cur.hidden || cur.hasAttribute('hidden')) return false;
+        const style = window.getComputedStyle(cur);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (checkOpacity && parseFloat(style.opacity) < 0.1) return false;
+      }
+      cur = getParentAcrossShadow(cur);
+    }
+    return true;
+  }
+
+  function isElementClickable(el) {
+    if (!el || !isElementVisible(el, false)) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    return true;
+  }
+
+  function triggerPlayerClick(btn) {
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const clientX = rect.left + rect.width / 2;
+    const clientY = rect.top + rect.height / 2;
+    const baseOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX,
+      clientY,
+      button: 0
+    };
+
+    try {
+      if (typeof PointerEvent === 'function') {
+        const ptrDown = Object.assign({}, baseOpts, { buttons: 1, pointerId: 1, isPrimary: true, pointerType: 'mouse' });
+        const ptrUp = Object.assign({}, baseOpts, { buttons: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' });
+        btn.dispatchEvent(new PointerEvent('pointerdown', ptrDown));
+        btn.dispatchEvent(new MouseEvent('mousedown', Object.assign({}, baseOpts, { buttons: 1 })));
+        btn.dispatchEvent(new PointerEvent('pointerup', ptrUp));
+        btn.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseOpts, { buttons: 0 })));
+      } else {
+        btn.dispatchEvent(new MouseEvent('mousedown', Object.assign({}, baseOpts, { buttons: 1 })));
+        btn.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseOpts, { buttons: 0 })));
+      }
+    } catch (_) {}
+
+    if (typeof btn.click === 'function') {
+      btn.click();
+    } else {
+      btn.dispatchEvent(new MouseEvent('click', Object.assign({}, baseOpts, { buttons: 0 })));
+    }
+  }
+
+  function getActiveVideo(roots) {
+    const videos = queryAcrossRoots('video', roots);
+    if (videos.length === 0) return null;
+    return (
+      videos.find((v) => window.getComputedStyle(v).display !== 'none' && (v.currentSrc || v.src || v.readyState > 0)) ||
+      videos[0]
+    );
+  }
+
   // Verifica se o usuário está assistindo a um vídeo no Disney+
   function isPlaybackRoute() {
     if (!isDisneyPlusDomain() || !settings.extensionEnabled) return false;
     const path = window.location.pathname;
-    const isPlayerPath = path.includes('/play/') || path.includes('/video/');
-    const hasPlayerElement = !!document.querySelector('.btm-media-client, [data-testid="video-player"], [data-testid="playback-container"], .web-player');
-    const hasVideo = !!document.querySelector('video');
-    return isPlayerPath || (hasPlayerElement && hasVideo);
+    const isPlayerPath =
+      path.includes('/play/') ||
+      path.includes('/video/') ||
+      path.includes('/watch/') ||
+      path.includes('/playback/');
+    const hasDedicatedPlayer = !!document.querySelector(
+      'disney-web-player, .btm-media-client, [data-testid="video-player"], [data-testid="playback-container"], [data-testid="disney-web-player-container"], .web-player'
+    );
+    return isPlayerPath || hasDedicatedPlayer;
   }
 
   // Alterna tela cheia
@@ -114,8 +279,9 @@
     if (!settings.extensionEnabled || !settings.enableKeyF) return;
 
     // Ignora se estiver digitando em campo de texto
-    const target = event.target;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+    const origin = path[0] || event.target;
+    if (origin && (origin.tagName === 'INPUT' || origin.tagName === 'TEXTAREA' || origin.isContentEditable)) {
       return;
     }
 
@@ -129,29 +295,42 @@
   document.addEventListener('dblclick', (event) => {
     if (!settings.extensionEnabled || !settings.enableDblClick || !isPlaybackRoute()) return;
 
-    const target = event.target;
-    // Se o clique foi no vídeo ou no container do player
-    if (target.tagName === 'VIDEO' || target.closest('.btm-media-client') || target.closest('[data-testid="video-player"]')) {
-      // Ignora duplo clique em botões de controle
-      if (target.closest('button') || target.closest('[role="button"]') || target.closest('input')) {
-        return;
-      }
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+    const inPlayer = path.some((node) => {
+      if (!node || node.nodeType !== 1 || typeof node.matches !== 'function') return false;
+      return node.matches('video, disney-web-player, .btm-media-client, [data-testid="video-player"], [data-testid="disney-web-player-container"]');
+    });
+
+    if (inPlayer) {
+      // Ignora duplo clique em botões de controle ou inputs (mesmo dentro do Shadow DOM)
+      const onInteractiveControl = path.some((node) => {
+        if (!node || node.nodeType !== 1 || typeof node.matches !== 'function') return false;
+        return node.matches('button, [role="button"], input');
+      });
+      if (onInteractiveControl) return;
+
       event.preventDefault();
       toggleFullscreen();
     }
   });
 
-  // 3. Observer para monitorar novos vídeos (próximo episódio)
+  // 3. Observer para monitorar novos vídeos (próximo episódio) e overlays
   let lastVideoElement = null;
+  let observerThrottleTimer = null;
 
-  const observer = new MutationObserver(() => {
+  function inspectPlayerState() {
     if (!settings.extensionEnabled || !isPlaybackRoute()) return;
 
-    if (settings.autoSkipIntro) {
-      checkAndSkipIntro();
+    const roots = getAllRoots(document);
+
+    if (settings.autoSkipIntro || settings.autoNextEpisode) {
+      checkAndSkipIntro(roots);
+    }
+    if (settings.autoNextEpisode) {
+      checkAndSkipNextEpisode(roots);
     }
 
-    const video = document.querySelector('video');
+    const video = getActiveVideo(roots);
     if (video && video !== lastVideoElement) {
       lastVideoElement = video;
       console.log('[Disney+ Continuous Fullscreen] Novo elemento de vídeo detectado (início do próximo episódio).');
@@ -168,11 +347,22 @@
         }
       }
     }
+  }
+
+  const observer = new MutationObserver(() => {
+    if (!settings.extensionEnabled || !isPlaybackRoute()) return;
+    if (observerThrottleTimer) return;
+    observerThrottleTimer = setTimeout(() => {
+      observerThrottleTimer = null;
+      inspectPlayerState();
+    }, 150);
   });
 
   observer.observe(document.documentElement, {
     childList: true,
-    subtree: true
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['hidden', 'class', 'style']
   });
 
   // 4. Ocultação do cursor após 3 segundos de inatividade
@@ -220,18 +410,113 @@
     }
   });
 
-  // 5. Pular abertura e introdução automaticamente
-  let lastSkipTime = 0;
+  // 5. Pular abertura/introdução e avançar automaticamente para o próximo vídeo
+  let lastSkipIntroTime = 0;
+  let lastNextEpisodeTime = 0;
+  const SKIP_INTRO_COOLDOWN_MS = 1500;
+  const NEXT_EPISODE_COOLDOWN_MS = 4000;
 
-  function checkAndSkipIntro() {
-    if (!isDisneyPlusDomain() || !settings.extensionEnabled || !settings.autoSkipIntro || !isPlaybackRoute()) return;
+  const CONTROL_BAR_SELECTOR = [
+    'main-app-controls-overlay',
+    '.controls__wrapper',
+    '.controls-container',
+    '[data-testid="player-controls"]',
+    '.bottom-controls',
+    '.top-controls',
+    '.experience-controls'
+  ].join(', ');
+
+  const CLOSE_BUTTON_SELECTOR = [
+    '.end-card-header__close-container',
+    '[data-testid*="close" i]',
+    '[data-qa*="close" i]',
+    '[class*="close-container" i]',
+    '[class*="close-button" i]',
+    '[class*="dismiss" i]'
+  ].join(', ');
+
+  function isInsideControlBar(el) {
+    return !!closestAcrossShadow(el, CONTROL_BAR_SELECTOR);
+  }
+
+  function isCloseOrCancelButton(el) {
+    if (!el) return true;
+    if (closestAcrossShadow(el, CLOSE_BUTTON_SELECTOR)) return true;
+    const text = normalizeText(el.textContent);
+    const aria = normalizeText(el.getAttribute && el.getAttribute('aria-label'));
+    const title = normalizeText(el.getAttribute && el.getAttribute('title'));
+    const closePattern = /^(?:[x×✕✖]\s*)?(?:fechar|close|cerrar|fermer|schliessen|chiudi|cancelar|cancel|dismiss|voltar|back)\b/;
+    return closePattern.test(text) || closePattern.test(aria) || closePattern.test(title);
+  }
+
+  function resolveClickableTarget(el) {
+    if (!el) return null;
+    if ((el.tagName || '').toUpperCase() === 'BUTTON') return el;
+    if (el.shadowRoot) {
+      const subRoots = getAllRoots(el.shadowRoot);
+      const innerCandidates = queryAcrossRoots('button, [role="button"], [tabindex="0"]', subRoots);
+      const innerBtn = innerCandidates.find((c) => !isCloseOrCancelButton(c) && isElementClickable(c));
+      if (innerBtn) return innerBtn;
+    }
+    if (typeof el.querySelectorAll === 'function') {
+      const childCandidates = el.querySelectorAll('button, [role="button"]');
+      for (const child of childCandidates) {
+        if (!isCloseOrCancelButton(child) && isElementClickable(child)) {
+          return child;
+        }
+      }
+    }
+    return el;
+  }
+
+  function checkAndSkipIntro(existingRoots) {
+    if (!isDisneyPlusDomain() || !settings.extensionEnabled || !isPlaybackRoute()) return false;
+    if (!settings.autoSkipIntro && !settings.autoNextEpisode) return false;
 
     const now = Date.now();
     // Previne cliques repetidos em rajada dentro de 1.5s
-    if (now - lastSkipTime < 1500) return;
+    if (now - lastSkipIntroTime < SKIP_INTRO_COOLDOWN_MS) return false;
 
-    // 1. Seletores diretos por data-testid ou classes conhecidas no Disney+
+    const roots = existingRoots || getAllRoots(document);
+
+    // 1. Web Component moderno do Disney+: <skip-overlay> -> #shadow-root -> <skip-button> -> #shadow-root -> <button>
+    const skipOverlays = queryAcrossRoots('skip-overlay', roots);
+    for (const overlay of skipOverlays) {
+      if (overlay.hidden || overlay.hasAttribute('hidden')) continue;
+      const overlayRoots = getAllRoots(overlay.shadowRoot || overlay);
+      const candidates = queryAcrossRoots('button, [role="button"], [tabindex="0"]', overlayRoots);
+
+      for (const btn of candidates) {
+        if (!isElementClickable(btn) || isCloseOrCancelButton(btn)) continue;
+
+        const label = normalizeText(
+          [
+            btn.textContent,
+            btn.getAttribute('aria-label'),
+            overlay.getAttribute('aria-label'),
+            overlay.shadowRoot ? overlay.shadowRoot.textContent : ''
+          ]
+            .filter(Boolean)
+            .join(' ')
+        );
+
+        const isCreditsSkip = /\b(creditos|credits|generique|abspann|titoli di coda)\b/.test(label);
+        if (isCreditsSkip && !settings.autoNextEpisode) continue;
+        if (!isCreditsSkip && !settings.autoSkipIntro) continue;
+
+        lastSkipIntroTime = now;
+        triggerPlayerClick(btn);
+        console.log('[Disney+ Continuous Fullscreen] Abertura/Segmento pulado via skip-overlay:', label || 'skip-button');
+        return true;
+      }
+    }
+
+    if (!settings.autoSkipIntro) return false;
+
+    // 2. Seletores diretos por data-qa, data-testid ou classes conhecidas no Disney+ (incluindo Shadow DOM)
     const selectors = [
+      '[data-qa="skip-overlay.skipButton"]',
+      '[data-testid="skip-button"]',
       'button[data-testid="player-skip-intro"]',
       'button[data-testid="player-skip-recap"]',
       'button[data-testid*="skip-intro" i]',
@@ -242,6 +527,7 @@
       '.skip-intro-button',
       '.skip-intro',
       '.skip-recap',
+      '.overlay_interstitials__promo_skip_button',
       '[aria-label*="pular abertura" i]',
       '[aria-label*="pular introdução" i]',
       '[aria-label*="pular introducao" i]',
@@ -253,56 +539,66 @@
     ];
 
     for (const selector of selectors) {
-      const btn = document.querySelector(selector);
-      if (btn && btn.offsetParent !== null) {
-        lastSkipTime = now;
-        btn.click();
+      const matches = queryAcrossRoots(selector, roots);
+      for (const rawEl of matches) {
+        const btn = resolveClickableTarget(rawEl);
+        if (!btn || isInsideControlBar(btn) || isCloseOrCancelButton(btn) || !isElementClickable(btn)) {
+          continue;
+        }
+        lastSkipIntroTime = now;
+        triggerPlayerClick(btn);
         console.log('[Disney+ Continuous Fullscreen] Abertura/Introdução pulada via seletor:', selector);
         return true;
       }
     }
 
-    // 2. Busca restrita aos botões do player de vídeo
-    const playerContainer = document.querySelector('.btm-media-client, [data-testid="video-player"], [data-testid="playback-container"], .web-player, .player-container') || document.body;
-    const candidateButtons = playerContainer ? playerContainer.querySelectorAll('button, [role="button"]') : [];
-
+    // 3. Busca por texto nos botões do player (atravessando Shadow DOM)
+    const candidateButtons = queryAcrossRoots('button, [role="button"]', roots);
     for (const btn of candidateButtons) {
-      if (btn.offsetParent === null) continue;
+      if (!isElementClickable(btn) || isInsideControlBar(btn) || isCloseOrCancelButton(btn)) continue;
+      if (closestAcrossShadow(btn, 'end-card-overlay, up-next-lite-v1, pivot-tray-overlay')) continue;
 
-      const text = (btn.textContent || '').trim().toLowerCase();
-      const aria = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
-      const combined = `${text} ${aria}`;
+      const text = normalizeText(btn.textContent);
+      const aria = normalizeText(btn.getAttribute('aria-label'));
+      if (text.length > 45 || aria.length > 60) continue;
 
-      // Evita botão de próximo episódio ou controles de reprodução comuns
+      const combined = `${text} ${aria}`.trim();
+      if (!combined) continue;
+
+      // Evita controles de reprodução comuns ou de próximo episódio
       if (
-        combined.includes('próximo') ||
         combined.includes('proximo') ||
         combined.includes('next episode') ||
         combined.includes('play') ||
-        combined.includes('pause')
+        combined.includes('pause') ||
+        combined.includes('episodio')
       ) {
         continue;
       }
 
-      // Procura especificamente por expressões claras de pular abertura/resumo (evitando palavras soltas genéricas como "resumo" de carrinho/pedido)
       const isIntroOrRecap =
         combined.includes('pular abertura') ||
-        combined.includes('pular introdução') ||
         combined.includes('pular introducao') ||
+        combined.includes('pular intro') ||
+        combined.includes('pular vinheta') ||
         combined.includes('pular resumo') ||
-        combined.includes('pular recapitulação') ||
         combined.includes('pular recapitulacao') ||
+        combined.includes('pular previa') ||
         combined.includes('saltar abertura') ||
-        combined.includes('saltar introdução') ||
+        combined.includes('saltar introducao') ||
+        combined.includes('saltar intro') ||
         combined.includes('saltar resumo') ||
+        combined.includes('saltar recapitulacao') ||
+        combined.includes('omitir intro') ||
+        combined.includes('omitir apertura') ||
+        combined.includes('omitir resumen') ||
         combined.includes('skip intro') ||
-        combined.includes('skip recap') ||
-        (combined.startsWith('pular') && !combined.includes('episódio') && !combined.includes('episodio')) ||
-        (combined.startsWith('saltar') && !combined.includes('episódio') && !combined.includes('episodio'));
+        combined.includes('skip opening') ||
+        combined.includes('skip recap');
 
       if (isIntroOrRecap) {
-        lastSkipTime = now;
-        btn.click();
+        lastSkipIntroTime = now;
+        triggerPlayerClick(btn);
         console.log('[Disney+ Continuous Fullscreen] Abertura/Introdução pulada via texto:', text || aria);
         return true;
       }
@@ -311,12 +607,156 @@
     return false;
   }
 
-  // Intervalo leve para verificação periódica no player
-  setInterval(() => {
-    if (settings.extensionEnabled && settings.autoSkipIntro && isPlaybackRoute()) {
-      checkAndSkipIntro();
+  function isPlaybackEligibleForNextVideo(roots) {
+    const video = getActiveVideo(roots);
+    if (!video) return true;
+    if (video.ended) return true;
+    const duration = video.duration;
+    const currentTime = video.currentTime;
+    // Evita acionar overlay residual nos primeiros 15 segundos de um vídeo recém-iniciado
+    if (Number.isFinite(currentTime) && currentTime < 15 && (!Number.isFinite(duration) || duration > 30)) {
+      return false;
     }
-  }, 600);
+    if (Number.isFinite(duration) && duration > 30 && Number.isFinite(currentTime)) {
+      return currentTime / duration >= 0.5;
+    }
+    return true;
+  }
+
+  function checkAndSkipNextEpisode(existingRoots) {
+    if (!isDisneyPlusDomain() || !settings.extensionEnabled || !settings.autoNextEpisode || !isPlaybackRoute()) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (now - lastNextEpisodeTime < NEXT_EPISODE_COOLDOWN_MS) return false;
+
+    const roots = existingRoots || getAllRoots(document);
+    if (!isPlaybackEligibleForNextVideo(roots)) return false;
+
+    // 1. Componente principal "A SEGUIR EM 5": <end-card-overlay> -> #shadow-root -> button.end-card-overlay__content-tile
+    const endCards = queryAcrossRoots('end-card-overlay', roots);
+    for (const host of endCards) {
+      if (host.hidden || host.hasAttribute('hidden') || !isElementVisible(host, false)) continue;
+
+      const subRoots = getAllRoots(host.shadowRoot || host);
+      const primaryTiles = queryAcrossRoots(
+        'button.end-card-overlay__content-tile, [data-qa="end-card-overlay.contentTile"], .end-card-overlay__content-tile',
+        subRoots
+      );
+      const fallbackButtons =
+        primaryTiles.length > 0
+          ? []
+          : queryAcrossRoots('button, [role="button"]', subRoots).filter((el) => !isCloseOrCancelButton(el));
+
+      const candidates = primaryTiles.concat(fallbackButtons);
+      const variant = (host.getAttribute('variant') || '').toUpperCase();
+      const countdownNodes = queryAcrossRoots('.end-card-header__countdown-text, [class*="countdown" i]', subRoots);
+      const countdownStr = normalizeText(countdownNodes.map((n) => n.textContent).join(' '));
+      const hasProgressRing = queryAcrossRoots('.progress-ring__circle, [class*="progress-ring" i]', subRoots).length > 0;
+      const cardText = normalizeText((host.shadowRoot || host).textContent || '');
+
+      const isAutoNextCard =
+        variant === 'EPISODIC' ||
+        hasProgressRing ||
+        /\d/.test(countdownStr) ||
+        /\b(a seguir|up next|proximo|siguiente)\b/.test(countdownStr) ||
+        /\b[ts]\d+\s*[:.-]?\s*e\d+\b/.test(cardText);
+
+      if (!isAutoNextCard) continue;
+
+      for (const candidate of candidates) {
+        const btn = resolveClickableTarget(candidate);
+        if (!btn || isCloseOrCancelButton(btn) || !isElementClickable(btn)) continue;
+
+        lastNextEpisodeTime = now;
+        triggerPlayerClick(btn);
+        console.log('[Disney+ Continuous Fullscreen] Avançando imediatamente para o próximo vídeo (end-card-overlay).');
+        return true;
+      }
+    }
+
+    // 2. Variante <up-next-lite-v1>
+    const upNextLiteHosts = queryAcrossRoots('up-next-lite-v1', roots);
+    for (const host of upNextLiteHosts) {
+      if (host.hidden || host.hasAttribute('hidden') || !isElementVisible(host, false)) continue;
+
+      const subRoots = getAllRoots(host.shadowRoot || host);
+      const candidates = queryAcrossRoots('.up-next-lite-v1-overlay__button, button, [role="button"]', subRoots);
+      for (const candidate of candidates) {
+        const btn = resolveClickableTarget(candidate);
+        if (!btn || isCloseOrCancelButton(btn) || !isElementClickable(btn)) continue;
+
+        lastNextEpisodeTime = now;
+        triggerPlayerClick(btn);
+        console.log('[Disney+ Continuous Fullscreen] Avançando imediatamente para o próximo vídeo (up-next-lite-v1).');
+        return true;
+      }
+    }
+
+    // 3. Variante <pivot-tray-overlay> (apenas quando em contagem regressiva ativa, nunca pausado no meio do episódio)
+    const pivotTrays = queryAcrossRoots('pivot-tray-overlay', roots);
+    for (const host of pivotTrays) {
+      if (host.hidden || host.hasAttribute('hidden') || !isElementVisible(host, false)) continue;
+
+      const video = getActiveVideo(roots);
+      if (video && video.paused && !video.ended) continue;
+
+      const subRoots = getAllRoots(host.shadowRoot || host);
+      const countdownNodes = queryAcrossRoots('.countdown-text, [class*="countdown" i]', subRoots);
+      const countdownStr = normalizeText(countdownNodes.map((n) => n.textContent).join(' '));
+      const hasCountdown = /\d/.test(countdownStr) || Boolean(video && video.ended);
+      if (!hasCountdown) continue;
+
+      const trayText = normalizeText((host.shadowRoot || host).textContent || '');
+      const hasEpisodeMeta =
+        queryAcrossRoots('.episode-title', subRoots).length > 0 || /\b[ts]\d+\s*[:.-]?\s*e\d+\b/.test(trayText);
+      if (!hasEpisodeMeta) continue;
+
+      const tiles = queryAcrossRoots('.tile-container[role="button"], pivot-tray-tile button, pivot-tray-tile [role="button"]', subRoots);
+      for (const candidate of tiles) {
+        const btn = resolveClickableTarget(candidate);
+        if (!btn || isCloseOrCancelButton(btn) || !isElementClickable(btn)) continue;
+
+        lastNextEpisodeTime = now;
+        triggerPlayerClick(btn);
+        console.log('[Disney+ Continuous Fullscreen] Avançando imediatamente para o próximo vídeo (pivot-tray-overlay).');
+        return true;
+      }
+    }
+
+    // 4. Seletores clássicos / alternativos de "Próximo Episódio" (excluindo barra permanente de controles)
+    const legacyNextSelectors = [
+      'button[data-testid="up-next-play-button"]',
+      '[data-testid="up-next-play-button"]',
+      '[data-testid="player-ux-up-next-button"]',
+      '[data-gv2elementkey="playNext"]',
+      '.upnext__button',
+      '[data-testid="up-next-overlay"] button',
+      '.up-next-container button'
+    ];
+
+    for (const selector of legacyNextSelectors) {
+      const matches = queryAcrossRoots(selector, roots);
+      for (const rawEl of matches) {
+        if (isInsideControlBar(rawEl) || isCloseOrCancelButton(rawEl)) continue;
+        const btn = resolveClickableTarget(rawEl);
+        if (!btn || isInsideControlBar(btn) || isCloseOrCancelButton(btn) || !isElementClickable(btn)) continue;
+
+        lastNextEpisodeTime = now;
+        triggerPlayerClick(btn);
+        console.log('[Disney+ Continuous Fullscreen] Avançando imediatamente para o próximo vídeo via seletor:', selector);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  // Intervalo rápido para verificação periódica no player (necessário para mutações internas do Shadow DOM)
+  setInterval(() => {
+    inspectPlayerState();
+  }, 250);
 
   // 6. Amplificador de Áudio via Web Audio API
   let audioCtx = null;
@@ -329,7 +769,7 @@
   }
 
   function applyAudioBoostToAllVideos() {
-    const videos = document.querySelectorAll('video');
+    const videos = queryAcrossRoots('video');
     videos.forEach((video) => applyAudioBoost(video));
   }
 
@@ -380,18 +820,26 @@
     }
   }
 
-  // Captura eventos de play/playing em fase de captura para qualquer <video> na página
+  // Captura eventos de play/playing em fase de captura para qualquer <video> na página (incluindo Shadow DOM)
+  function extractVideoFromEvent(event) {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+    const origin = path[0] || event.target;
+    return origin && origin.tagName === 'VIDEO' ? origin : null;
+  }
+
   document.addEventListener('play', (event) => {
-    if (event.target && event.target.tagName === 'VIDEO') {
+    const video = extractVideoFromEvent(event);
+    if (video) {
       resumeAudioContext();
-      applyAudioBoost(event.target);
+      applyAudioBoost(video);
     }
   }, true);
 
   document.addEventListener('playing', (event) => {
-    if (event.target && event.target.tagName === 'VIDEO') {
+    const video = extractVideoFromEvent(event);
+    if (video) {
       resumeAudioContext();
-      applyAudioBoost(event.target);
+      applyAudioBoost(video);
     }
   }, true);
 

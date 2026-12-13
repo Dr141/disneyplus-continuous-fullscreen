@@ -10,6 +10,7 @@ document.addEventListener('DOMContentLoaded', () => {
     enableDblClick: true,
     hideCursorOnIdle: true,
     autoSkipIntro: true,
+    autoNextEpisode: true,
     audioBoostEnabled: true,
     audioBoostGain: 200
   };
@@ -30,6 +31,7 @@ document.addEventListener('DOMContentLoaded', () => {
     enableDblClick: document.getElementById('enableDblClick'),
     hideCursorOnIdle: document.getElementById('hideCursorOnIdle'),
     autoSkipIntro: document.getElementById('autoSkipIntro'),
+    autoNextEpisode: document.getElementById('autoNextEpisode'),
     audioBoostEnabled: document.getElementById('audioBoostEnabled')
   };
 
@@ -197,6 +199,7 @@ document.addEventListener('DOMContentLoaded', () => {
         enableDblClick: false,
         hideCursorOnIdle: false,
         autoSkipIntro: false,
+        autoNextEpisode: false,
         audioBoostEnabled: false
       };
       for (const element of Object.values(featureInputs)) {
@@ -221,6 +224,7 @@ document.addEventListener('DOMContentLoaded', () => {
         enableDblClick: true,
         hideCursorOnIdle: true,
         autoSkipIntro: true,
+        autoNextEpisode: true,
         audioBoostEnabled: true
       };
       if (masterToggle) masterToggle.checked = true;
